@@ -161,9 +161,9 @@ def add_planet_arrow(axis, planet_xy, fit_xy=None):
 
 def plot_final(snapshot, result, planet_xy, output, unit, display):
     valid = snapshot["valid_mask"].astype(bool)
-    observed = np.where(valid, snapshot["observed"], np.nan)
+    observed = np.where(valid, snapshot.get("original_observed", snapshot["observed"]), np.nan)
     predicted = np.where(valid, snapshot["prediction"], np.nan)
-    residual = np.where(valid, snapshot["residual"], np.nan)
+    residual = np.where(valid, snapshot.get("original_residual", snapshot["residual"]), np.nan)
     fig, axes = plt.subplots(1, 3, figsize=(13, 4), constrained_layout=True)
     for ax, title, image in zip(axes[:2], ("Observation", "Fitted stellar model"), (observed, predicted)):
         artist = display.draw(ax, image, **display.color_scale())
@@ -183,7 +183,7 @@ def plot_residual_evolution(paths, planet_xy, output, unit, display):
     snapshots = [read_snapshot(paths[index]) for index in indices]
     fig, axes = plt.subplots(1, len(snapshots), figsize=(4 * len(snapshots), 4), squeeze=False, constrained_layout=True)
     for ax, snapshot, index in zip(axes[0], snapshots, indices):
-        image = np.where(snapshot["valid_mask"], snapshot["residual"], np.nan)
+        image = np.where(snapshot["valid_mask"], snapshot.get("original_residual", snapshot["residual"]), np.nan)
         artist = display.draw(ax, image, **display.color_scale())
         ax.set_title("Before target fitting" if paths[index].stem == "target_initial" else f"After update {int(snapshot['iteration'])}")
         add_planet_arrow(ax, planet_xy)
@@ -255,7 +255,7 @@ def main():
         row = {"file": path.name, "iteration": int(snapshot["iteration"]), "before_target_fitting": path.stem == "target_initial"}
         try:
             result, annulus, blob = measure_pyflip_snr(
-                snapshot["residual"], snapshot["valid_mask"], planet, center,
+                snapshot.get("original_residual", snapshot["residual"]), snapshot["valid_mask"], planet, center,
                 settings["pixel_scale_arcsec"], args.signal_radius, args.annulus_half_width,
                 args.smoothing_sigma, args.centroid_tolerance,
             )
@@ -283,6 +283,10 @@ def main():
         "versions": {name: importlib.metadata.version(name) for name in ("pyklip", "numpy", "scipy", "astropy")},
         "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     }
+    if manifest.get("injection", {}).get("enabled"):
+        report["residual_definition"] = "original observation minus model fitted with injection; not an independent no-injection fit"
+        from miri_injection import write_analysis
+        write_analysis(run, manifest, paths, output)
     (output / "snr_report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     plot_history(history, measurements, output)
     if final_snapshot is not None:

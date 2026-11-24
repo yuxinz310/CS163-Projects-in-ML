@@ -14,6 +14,7 @@ from miri_model_inputs import PROJECT_DIR, load_miri_inputs
 from miri_observations import load_miri_observations
 from miri_paths import model_input_dir, telescope_input_dir, settings_for_filter, FILTER_MASKS
 from run_miri_demo import validate_config
+from miri_injection import add_arguments, apply_arguments
 from setup_miri_calibration import ensure_calibration
 
 
@@ -56,6 +57,7 @@ def resolve_fit_config(base, args):
         value = getattr(args, argument)
         if value is not None:
             cfg[key] = value
+    apply_arguments(cfg, args)
     validate_config(cfg)
     if cfg["stage_fit_flat_fields_end_iter"] > cfg["forced_stop_iter"]:
         raise ValueError("Run ends before the flat-field stage finishes. Use "
@@ -141,6 +143,7 @@ def main():
     parser.add_argument("--skip-analysis", action="store_true", help="Skip post-fit plots and MP4.")
     parser.add_argument("--max-updates", type=positive_integer, help="Optional short smoke run.")
     parser.add_argument("--resume", type=Path, help="Resume a matching checkpoint with the same sampling flags.")
+    add_arguments(parser)
     args = parser.parse_args()
     settings = json.loads((PROJECT_DIR / "miri_settings.json").read_text())
     if args.filter is not None:

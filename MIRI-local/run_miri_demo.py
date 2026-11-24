@@ -2,9 +2,10 @@
 
 Keeps one model and one AdamW optimizer across the reference/target switch.
 Uses the original gradient-zeroing freeze behavior, including Adam momentum.
-No planet is injected or excluded from the fitting mask.
+Artificial-planet injection is opt-in; no planet is excluded from the fitting mask.
 """
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import math
@@ -18,6 +19,8 @@ from torch.nn import functional as F
 from miri_model_inputs import PROJECT_DIR, load_miri_inputs
 from miri_model import build_miri_model
 from miri_observations import load_miri_observations
+from miri_injection import (add_arguments, apply_arguments, enabled, validate_injection,
+                            prepare_injection, measure_injection)
 
 ARCSEC_PER_RADIAN = 180 * 3600 / math.pi
 PARAMETERS = ("telescope_delta_m", "instrument_delta_m", "source_offset_arcsec", "flat_field")
@@ -41,8 +44,7 @@ def validate_config(cfg):
     for name in ("fit_flat_field", "freeze_position", "freeze_OTE_OPD_sci", "weigh_reference_by_noise", "weigh_loss_by_noise"):
         if type(cfg[name]) is not bool:
             raise ValueError(f"{name} must be a JSON boolean.")
-    if cfg["inject_how_many_sigma_flux"] != 0:
-        raise ValueError("This driver currently supports injection strength zero only.")
+    validate_injection(cfg)
     if type(cfg.get("snr_every", cfg["save_every"])) is not int or cfg.get("snr_every", cfg["save_every"]) < 1:
         raise ValueError("snr_every must be a positive integer.")
     milestones = cfg.get("save_iterations", [])
@@ -153,6 +155,11 @@ def save_snapshot(model, observation, path, iteration):
     snapshot = dict(iteration=iteration, observed=observed, prediction=predicted,
                     residual=np.where(valid, observed - predicted, np.nan), valid_mask=valid,
                     noise=observation["noise"].cpu().numpy(), flux_scale=model.flux_scale.item())
+    if "injected_planet" in observation:
+        original = observation["original_image"].cpu().numpy()
+        snapshot.update(original_observed=original,
+                        original_residual=np.where(valid, original - predicted, np.nan),
+                        injected_planet=observation["injected_planet"].cpu().numpy())
     temporary = path.with_suffix(".tmp")
     with temporary.open("wb") as stream:
         np.savez_compressed(stream, **snapshot)
@@ -177,7 +184,7 @@ def create_snr_tracker(manifest):
 
     def measure(snapshot):
         result, _, _ = measure_pyflip_snr(
-            snapshot["residual"], snapshot["valid_mask"], planet, center,
+            snapshot.get("original_residual", snapshot["residual"]), snapshot["valid_mask"], planet, center,
             manifest["settings"]["pixel_scale_arcsec"], **settings,
         )
         return result
@@ -185,7 +192,8 @@ def create_snr_tracker(manifest):
     return measure
 
 
-def record_snr(tracker, snapshot, path, history, before_target_fitting=False):
+def record_snr(tracker, snapshot, path, history, before_target_fitting=False, suffix="_snr"):
+    """Write real and injected measurements to separate files and histories."""
     record = {"iteration": int(snapshot["iteration"]), "role": "target", "file": path.name,
               "before_target_fitting": before_target_fitting}
     try:
@@ -198,7 +206,7 @@ def record_snr(tracker, snapshot, path, history, before_target_fitting=False):
                   "raw_pyflip_snr": None, "centroid_consistent_snr": None,
                   "centroid_consistent_with_prior": False}
     text = json.dumps(record, allow_nan=False)
-    result_path = path.with_name(path.stem + "_snr.json")
+    result_path = path.with_name(path.stem + suffix + ".json")
     temporary = result_path.with_suffix(".tmp")
     temporary.write_text(text + "\n")
     temporary.replace(result_path)
@@ -216,12 +224,13 @@ def save_checkpoint(path, model, optimizer, cfg, next_iteration, signature):
     temporary.replace(path)
 
 
-def run_fit(model, observations, cfg, output, signature, resume=None, max_updates=None, snr_tracker=None):
+def run_fit(model, observations, cfg, output, signature, resume=None, max_updates=None, snr_tracker=None, injected_snr_tracker=None):
     validate_config(cfg)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     history_path = output / "history.jsonl"
     snr_history_path = output / "snr_history.jsonl"
+    injected_history_path = output / "injected_snr_history.jsonl"
     optimizer = make_optimizer(model, cfg)
     first = 0
     if resume is not None:
@@ -243,6 +252,11 @@ def run_fit(model, observations, cfg, output, signature, resume=None, max_update
                 row.get("before_target_fitting", False) and first <= cfg["ref_cutoff_iter"]
             )]
             snr_history_path.write_text("".join(json.dumps(row, allow_nan=False) + "\n" for row in records))
+        if injected_history_path.exists() and injected_snr_tracker is not None:
+            rows = [json.loads(line) for line in injected_history_path.read_text().splitlines() if line.strip()]
+            rows = [r for r in rows if r["iteration"] < first and not (
+                r.get("before_target_fitting", False) and first <= cfg["ref_cutoff_iter"])]
+            injected_history_path.write_text("".join(json.dumps(r, allow_nan=False) + "\n" for r in rows))
     else:
         if history_path.exists() or snr_history_path.exists() or (output / "latest.pt").exists():
             raise ValueError("Output already contains a run; use --resume or a new directory.")
@@ -256,7 +270,8 @@ def run_fit(model, observations, cfg, output, signature, resume=None, max_update
     if first > last:
         raise ValueError("No iterations remain in the requested range.")
     started = time.time()
-    with history_path.open("a") as history, snr_history_path.open("a") as snr_history:
+    injection_context = injected_history_path.open("a") if injected_snr_tracker is not None else nullcontext()
+    with history_path.open("a") as history, snr_history_path.open("a") as snr_history, injection_context as injected_history:
         for iteration in range(first, last + 1):
             role, flux_position = stage_at(iteration, cfg)
             observation = observations[role]
@@ -265,6 +280,9 @@ def run_fit(model, observations, cfg, output, signature, resume=None, max_update
                 snapshot = save_snapshot(model, observation, path, iteration - 1)
                 if snr_tracker is not None:
                     record_snr(snr_tracker, snapshot, path, snr_history, before_target_fitting=True)
+                if injected_snr_tracker is not None:
+                    record_snr(injected_snr_tracker, snapshot, path, injected_history,
+                               before_target_fitting=True, suffix="_injected_snr")
             set_learning_rates(optimizer, iteration, cfg)
             optimizer.zero_grad(set_to_none=True)
             prediction = model()
@@ -291,11 +309,14 @@ def run_fit(model, observations, cfg, output, signature, resume=None, max_update
                       "learning_rates": {g["name"]: g["lr"] for g in optimizer.param_groups}}
             history.write(json.dumps(record) + "\n")
             history.flush()
-            save_now, snr_due, milestone = save_plan(iteration, last, cfg, snr_tracker is not None)
+            save_now, snr_due, milestone = save_plan(iteration, last, cfg, snr_tracker is not None or injected_snr_tracker is not None)
             if save_now:
                 path = output / f"{role}_{iteration:06d}.npz"
                 snapshot = save_snapshot(model, observation, path, iteration)
-                snr_record = record_snr(snr_tracker, snapshot, path, snr_history) if snr_due else None
+                snr_record = record_snr(snr_tracker, snapshot, path, snr_history) if snr_due and snr_tracker is not None else None
+                injected_record = (record_snr(injected_snr_tracker, snapshot, path, injected_history,
+                                              suffix="_injected_snr")
+                                   if snr_due and injected_snr_tracker is not None else None)
                 if milestone:
                     save_checkpoint(output / f"checkpoint_{iteration:06d}.pt", model, optimizer, cfg, iteration + 1, signature)
                 save_checkpoint(output / "latest.pt", model, optimizer, cfg, iteration + 1, signature)
@@ -306,15 +327,22 @@ def run_fit(model, observations, cfg, output, signature, resume=None, max_update
                     value = snr_record.get("raw_pyflip_snr")
                     snr_text = (f" SNR={value:.4g} centroid_ok={snr_record['centroid_consistent_with_prior']}"
                                 if value is not None else " SNR unavailable; see saved diagnostic")
+                if injected_record is not None:
+                    value = injected_record.get("raw_pyflip_snr")
+                    snr_text += f" injected_SNR={value:.4g}" if value is not None else " injected SNR unavailable"
                 print(f"{iteration:5d} {role:9s} data loss={data_loss.item():.6g} RMS={rms:.6g}{snr_text}", flush=True)
             del prediction, loss, data_loss
     summary = {"first_iteration_this_run": first, "last_iteration": last,
                "completed": last == cfg["forced_stop_iter"], "seconds_this_run": time.time() - started,
                "freeze_behavior": "zero gradients, preserving upstream Adam momentum behavior",
-               "injection_strength": 0, "planet_exclusion": False,
+               "injection_strength": cfg["inject_how_many_sigma_flux"] if enabled(cfg) else 0, "planet_exclusion": False,
                "snr_tracking_enabled": snr_tracker is not None,
                "snr_history": "snr_history.jsonl",
                "milestone_iterations": cfg.get("save_iterations", [])}
+    if injected_snr_tracker is not None:
+        summary["injected_snr_history"] = "injected_snr_history.jsonl"
+        rows = [json.loads(line) for line in injected_history_path.read_text().splitlines() if line.strip()]
+        summary["last_injected_measurement"] = rows[-1] if rows else None
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
@@ -331,6 +359,8 @@ def input_signature(inputs, observations, cfg):
     digest.update(np.asarray(observations["registration_offset_xy_pixels"]).tobytes())
     for name in ("run_miri_demo.py", "miri_model.py", "miri_propagation.py", "miri_detector.py", "miri_model_inputs.py", "miri_observations.py", "miri_wavefront.py", "miri_results.py"):
         digest.update((PROJECT_DIR / name).read_bytes())
+    if enabled(cfg):
+        digest.update((PROJECT_DIR / "miri_injection.py").read_bytes())
     return digest.hexdigest()
 
 
@@ -342,18 +372,21 @@ def main():
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--resume", type=Path, help="Resume a trusted checkpoint created by this script.")
     parser.add_argument("--max-updates", type=int, help="Optional short run; does not alter the stage schedule.")
+    add_arguments(parser)
     args = parser.parse_args()
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Run on an allocated GPU node, or explicitly select --device cpu.")
     if args.max_updates is not None and args.max_updates < 1:
         raise ValueError("max-updates must be positive.")
-    cfg = json.loads(args.config.read_text())
+    cfg = apply_arguments(json.loads(args.config.read_text()), args)
     validate_config(cfg)
     observations = load_miri_observations(settings_path=args.settings)
     inputs = load_miri_inputs("reference", settings_path=args.settings)
     target_inputs = load_miri_inputs("target", settings_path=args.settings)
     if not np.array_equal(inputs["telescope_opd"], target_inputs["telescope_opd"]):
         raise ValueError("This shared-baseline demo expects identical initial target/reference telescope OPDs.")
+    model, _ = build_miri_model("reference", args.device, train_flat_field=cfg["fit_flat_field"], settings_path=args.settings)
+    observations["target"], injection = prepare_injection(model, observations["target"], cfg)
     signature = input_signature(inputs, observations, cfg)
     output = args.output_dir
     if args.resume is not None:
@@ -369,19 +402,30 @@ def main():
                 "pointing_units": "entrance-pupil arcseconds; Adam LR and epsilon converted from original radians"}
     # Check the SNR dependency and geometry before starting any optimization.
     snr_tracker = create_snr_tracker(manifest)
-    model, _ = build_miri_model("reference", args.device, train_flat_field=cfg["fit_flat_field"], settings_path=args.settings)
+    injected_snr_tracker = None
+    if injection is not None:
+        manifest["injection"] = injection
+        manifest["snr_tracking"]["residual_definition"] = "original observation minus model fitted with injection; not an independent no-injection fit"
+        injected_snr_tracker = lambda snapshot: measure_injection(snapshot, injection, inputs["settings"]["pixel_scale_arcsec"])
     tensors = {}
     for role in ("reference", "target"):
         tensors[role] = {
             name: torch.as_tensor(observations[role][name], dtype=torch.bool if name == "valid_mask" else torch.float64, device=args.device)
             for name in ("image", "noise", "valid_mask")
         }
+    if injection is not None:
+        for name in ("original_image", "injected_planet"):
+            tensors["target"][name] = torch.as_tensor(observations["target"][name], dtype=torch.float64, device=args.device)
     output.mkdir(parents=True, exist_ok=True)
     if args.resume is None:
         if (output / "manifest.json").exists():
             raise ValueError("Output directory already contains a run.")
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    result = run_fit(model, tensors, cfg, output, signature, args.resume, args.max_updates, snr_tracker)
+        if injection is not None:
+            (output / "injection.json").write_text(json.dumps(injection, indent=2, allow_nan=False) + "\n")
+            np.save(output / "injected_planet.npy", observations["target"]["injected_planet"])
+    result = run_fit(model, tensors, cfg, output, signature, args.resume, args.max_updates,
+                     snr_tracker, injected_snr_tracker)
     print(json.dumps(result, indent=2))
     print("Saved:", output)
 

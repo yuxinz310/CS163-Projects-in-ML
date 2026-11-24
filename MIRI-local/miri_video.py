@@ -25,7 +25,7 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
     valid_count, iterations = 0, []
     for path in paths:
         with np.load(path) as saved:
-            residual = saved["residual"]
+            residual = saved["original_residual"] if "original_residual" in saved else saved["residual"]
             valid = saved["valid_mask"].astype(bool) & np.isfinite(residual)
             if residual.shape != (display.size, display.size):
                 raise ValueError(f"Unexpected residual shape in {path}.")
@@ -59,7 +59,8 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
             with writer.saving(fig, str(temporary), dpi=120):
                 for index, (path, iteration) in enumerate(zip(paths, iterations)):
                     with np.load(path) as saved:
-                        image = np.where(saved["valid_mask"], saved["residual"], np.nan)
+                        residual = saved["original_residual"] if "original_residual" in saved else saved["residual"]
+                        image = np.where(saved["valid_mask"], residual, np.nan)
                     artist.set_array(np.ma.masked_invalid(image).ravel())
                     baseline = path.stem == "target_initial"
                     label = "Before target fitting" if baseline else f"After iteration {iteration}"

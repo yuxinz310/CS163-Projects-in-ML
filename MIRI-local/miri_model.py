@@ -73,6 +73,7 @@ class MIRIModel(nn.Module):
     ):
         super().__init__()
 
+        self.poppy_rotation_deg = float(geometry["poppy_rotation_deg"])
         self.role = inputs["role"]
         self.settings = inputs["settings"]
         self.checkpoint_wavelengths = checkpoint_wavelengths
