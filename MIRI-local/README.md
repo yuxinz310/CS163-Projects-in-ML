@@ -92,6 +92,11 @@ Injected SNR is recorded before target fitting, at `--snr-every` intervals,
 and at the final target snapshot. Recovery compares the residual's Gaussian
 fitted peak with the injected template's fitted peak. It is not integrated-flux
 throughput and can be affected by residual background or overlapping sources.
+A centroid check requires the fitted peak to be within 1 detector pixel of the
+expected position, with positive signal and fitted width. Reports retain raw
+SNR, the check result, and a checked SNR (`null` when the check fails). The fit
+coordinates are used internally but are not saved or marked with an orange
+arrow. The green injection arrow remains at the known injected position.
 This feature provides diagnostics; it does **not** stop optimization early.
 
 Resuming an injected run requires the same injection settings, code, and inputs.
@@ -145,9 +150,15 @@ Enabled injection runs also save:
 The manifest and summary also record injection information. Target snapshots
 keep `observed` and `residual` for the actual fitting input, and add
 `original_observed`, `original_residual`, and `injected_planet` when injection
-is enabled. Existing real-target SNR, plots, and video use `original_residual`:
-the original observation minus the model fitted with injection. This is **not**
-a separate fit without injection.
+is enabled. Real-target SNR uses `original_residual`: the original observation minus the
+model fitted with injection. This is **not** a separate fit without injection.
+For enabled runs, the main images and video display the residual **including
+injection**, with a green arrow labeled "Injected planet" at its known position.
+The expected real planet is marked in cyan. The video labels its real-target
+SNR separately, since that statistic removes the added signal. The injection
+comparison image also shows the original-observation residual; its green arrow
+is labeled "Injection location" because the added light is absent there.
+Runs without injection retain their existing display and arrow.
 
 The normal analysis step produces these additional plots automatically.
 `--skip-analysis` skips post-fit plots and video, but live SNR histories are
@@ -164,6 +175,6 @@ took about **23 minutes per filter on an H200**, excluding preparation and plots
 ## Notes
 
 - Each run uses the first target exposure and first reference exposure, averaged into one image each.
-- Existing real-target displays retain detector orientation and use `inferno`, fixed at **−1 to 2 MJy/sr**.
-- SNR is a fitted peak divided by annular pixel scatter, with a position check. It is not a calibrated detection significance; the final iteration may not give the best planet recovery.
+- All detector images, including injected-planet comparison panels and video frames, retain detector orientation and use `inferno`, fixed at **−1 to 2 MJy/sr**. Values outside this range saturate visually; saved data and SNR calculations are unchanged. Loss, RMS, SNR, and recovery history charts keep their own axis ranges.
+- SNR is a fitted peak divided by annular pixel scatter, using the original pyflip estimator. It is not a calibrated detection significance; the final iteration may not give the best planet recovery.
 - Keep the original `data/` folder. Downloads, generated inputs, environments, and outputs are ignored by Git.

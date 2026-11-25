@@ -11,6 +11,8 @@ from matplotlib.animation import FFMpegWriter
 
 def write_residual_video(paths, measurements, planet_xy, output, unit, display, fps=5):
     """One frame per snapshot; hold iteration 11000 and the last frame for 2 s."""
+    from miri_results import displayed_residual, add_injected_planet_arrow
+
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError("Video FPS must be finite and positive.")
     if not paths:
@@ -25,7 +27,7 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
     valid_count, iterations = 0, []
     for path in paths:
         with np.load(path) as saved:
-            residual = saved["original_residual"] if "original_residual" in saved else saved["residual"]
+            residual = displayed_residual(saved, display)
             valid = saved["valid_mask"].astype(bool) & np.isfinite(residual)
             if residual.shape != (display.size, display.size):
                 raise ValueError(f"Unexpected residual shape in {path}.")
@@ -44,9 +46,12 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
     artist = display.draw(ax, np.full((display.size, display.size), np.nan),
                       **color_scale)
     fig.colorbar(artist, ax=ax, label=unit, fraction=.045, pad=.04)
+    real_color = "cyan" if display.injected_xy is not None else "lime"
     ax.annotate("Expected planet", xy=planet_xy, xytext=(.03, .95),
-                textcoords="axes fraction", color="lime", fontsize=9,
-                arrowprops=dict(arrowstyle="->", color="lime", lw=.7, shrinkB=4))
+                textcoords="axes fraction", color=real_color, fontsize=9,
+                arrowprops=dict(arrowstyle="->", color=real_color, lw=.7, shrinkB=4))
+    if display.injected_xy is not None:
+        add_injected_planet_arrow(ax, display.injected_xy)
     title = fig.suptitle("")
     status = fig.text(.5, .035, "", ha="center", fontsize=9)
     timeline = []
@@ -59,12 +64,13 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
             with writer.saving(fig, str(temporary), dpi=120):
                 for index, (path, iteration) in enumerate(zip(paths, iterations)):
                     with np.load(path) as saved:
-                        residual = saved["original_residual"] if "original_residual" in saved else saved["residual"]
+                        residual = displayed_residual(saved, display)
                         image = np.where(saved["valid_mask"], residual, np.nan)
                     artist.set_array(np.ma.masked_invalid(image).ravel())
                     baseline = path.stem == "target_initial"
                     label = "Before target fitting" if baseline else f"After iteration {iteration}"
-                    title.set_text(f"{label}\nOriginal detector orientation — fixed color scale, unsmoothed residual")
+                    injection_label = " — includes injected planet" if display.injected_xy is not None else ""
+                    title.set_text(f"{label}{injection_label}\nOriginal detector orientation — fixed color scale, unsmoothed residual")
                     row = records.get(path.name, {})
                     snr = row.get("raw_pyflip_snr")
                     if snr is not None and np.isfinite(snr):
@@ -72,6 +78,8 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
                         snr_label = f"SNR statistic: {snr:.2f} ({check})"
                     else:
                         snr_label = "SNR statistic unavailable"
+                    if display.injected_xy is not None:
+                        snr_label = "Real-target " + snr_label + "; added signal removed for this statistic"
                     status.set_text(f"{snr_label}\nSaved snapshot {index + 1}/{len(paths)}; playback is not wall-clock time")
                     repeats = max(1, round(2 * fps)) if iteration == 11000 or index == len(paths) - 1 else 1
                     start = sum(row["frame_count"] for row in timeline)
@@ -92,5 +100,9 @@ def write_residual_video(paths, measurements, planet_xy, output, unit, display, 
               "brightness_unit": unit, "image_display": display.metadata(),
               "timing": "one frame per saved snapshot; 11000 and final snapshot held for two seconds",
               "frames": timeline}
+    if display.injected_xy is not None:
+        report["injection_annotation"] = {"label": "Injected planet", "color": "lime", "xy": display.injected_xy.tolist()}
+        report["displayed_residual"] = "target including injection minus fitted stellar model"
+        report["snr_residual"] = "original target minus the same fitted stellar model"
     (output / "residual_video.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return destination

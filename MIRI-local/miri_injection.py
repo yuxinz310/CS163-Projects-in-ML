@@ -138,7 +138,7 @@ def measure_injection(snapshot, metadata, pixel_scale):
         signal_radius_arcsec=metadata["signal_radius_arcsec"],
         annulus_half_width_arcsec=metadata["annulus_half_width_arcsec"],
         smoothing_sigma_pixels=metadata["smoothing_sigma_pixels"],
-        centroid_tolerance_pixels=metadata["centroid_tolerance_pixels"])
+        centroid_tolerance_pixels=metadata.get("centroid_tolerance_pixels", 1.))
     initial = metadata.get("input_fitted_peak")
     result["recovered_peak_fraction"] = result["signal"] / initial if initial else None
     return result
@@ -149,7 +149,9 @@ def write_analysis(run, manifest, paths, output):
     metadata = manifest.get("injection")
     if not metadata or not metadata.get("enabled"):
         return
-    from miri_results import read_snapshot
+    # Older manifests may predate the check; report the effective default.
+    metadata = {"centroid_tolerance_pixels": 1., **metadata}
+    from miri_results import DetectorDisplay, read_snapshot, add_injected_planet_arrow
     import matplotlib.pyplot as plt
     rows = []
     for path in paths:
@@ -161,7 +163,8 @@ def write_analysis(run, manifest, paths, output):
             json.dumps(row, allow_nan=False)
         except (ValueError, RuntimeError, FloatingPointError) as error:
             row = {"iteration": int(snapshot["iteration"]), "file": path.name, "error": str(error),
-                   "raw_pyflip_snr": None, "recovered_peak_fraction": None}
+                   "raw_pyflip_snr": None, "recovered_peak_fraction": None,
+                   "centroid_consistent_snr": None, "centroid_consistent_with_prior": False}
         rows.append(row)
     report = {"injection": metadata, "measurements": rows, "last_saved_target": rows[-1] if rows else None,
               "caveat": "Recovery includes local residual background; this is not a paired independent-fit throughput measurement."}
@@ -177,12 +180,16 @@ def write_analysis(run, manifest, paths, output):
     plt.close(fig)
     if paths:
         snapshot = read_snapshot(paths[-1])
+        display = DetectorDisplay(manifest)
+        unit = manifest["observations"]["target"]["unit"]
         fig, axes = plt.subplots(1, 3, figsize=(12, 4), constrained_layout=True)
         for ax, key, title in zip(axes, ("injected_planet", "residual", "original_residual"),
                                  ("Added planet", "Residual with injection", "Original observation minus fitted model")):
-            im = ax.imshow(np.where(snapshot["valid_mask"], snapshot[key], np.nan), origin="lower", cmap="inferno")
-            ax.scatter(*metadata["expected_xy"], facecolors="none", edgecolors="cyan", s=90)
+            im = display.draw(ax, np.where(snapshot["valid_mask"], snapshot[key], np.nan),
+                              **display.color_scale())
+            add_injected_planet_arrow(ax, metadata["expected_xy"],
+                                      label="Injection location" if key == "original_residual" else "Injected planet")
             ax.set(title=title, xlabel="Crop x pixel", ylabel="Crop y pixel")
-            fig.colorbar(im, ax=ax, shrink=.7)
+            fig.colorbar(im, ax=ax, shrink=.7, label=unit)
         fig.savefig(output / "injected_summary.png", dpi=180)
         plt.close(fig)
