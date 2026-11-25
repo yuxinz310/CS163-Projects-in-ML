@@ -67,42 +67,6 @@ python run_miri.py --filter F1140C --wavelengths 5 --oversample 2 \
 | `--inj_xpos X`, `--inj_ypos Y` | Detector-pixel offsets from the registered coronagraph center. | `(17, 5)` |
 | `--injection-seed N` | Seed for reproducible noise-based amplitude estimation. | `0` |
 
-**Omitting the tracking flag or setting the multiplier to zero preserves the
-existing no-injection behavior.** A positive multiplier alone does not enable
-injection. The hyphenated aliases `--track-injected-planet`,
-`--inject-how-many-sigma-flux`, `--inj-xpos`, and `--inj-ypos` also work.
-Both `run_miri.py` and `run_miri_demo.py` accept these options; equivalent
-underscore keys can be set in the fit JSON.
-
-The MIRI optical and detector model renders the artificial planet once before
-fitting and adds it only to the target observation. Its amplitude is defined by
-the peak after Gaussian smoothing with sigma 1 pixel, scaled relative to a
-noise-map-derived detection limit divided by five. This is an **observed peak
-brightness**, not intrinsic planet/star contrast or a guaranteed recovered SNR
-of `N`. The NIRCam coronagraph transmission correction is not used for MIRI.
-The input noise map and fitting mask are retained.
-
-The default position `(17, 5)` is about 1.95 arcseconds from the coronagraph
-center at the configured 0.1102 arcsec/pixel scale. It is an offset, not an
-absolute image coordinate. Injection centers on masked pixels and positions
-whose SNR fitting boxes extend outside the crop are rejected. Select positions
-with the MIRI quadrant boundaries and other sources in mind.
-
-Injected SNR is recorded before target fitting, at `--snr-every` intervals,
-and at the final target snapshot. Recovery compares the residual's Gaussian
-fitted peak with the injected template's fitted peak. It is not integrated-flux
-throughput and can be affected by residual background or overlapping sources.
-A centroid check requires the fitted peak to be within 1 detector pixel of the
-expected position, with positive signal and fitted width. Reports retain raw
-SNR, the check result, and a checked SNR (`null` when the check fails). The fit
-coordinates are used internally but are not saved or marked with an orange
-arrow. The green injection arrow remains at the known injected position.
-This feature provides diagnostics; it does **not** stop optimization early.
-
-Resuming an injected run requires the same injection settings, code, and inputs.
-The fixed seed reconstructs the same injection, and the injected SNR history
-continues from the checkpoint.
-
 ## Code flow
 
 `run_miri.py` coordinates the full run; you do not need to run each preparation
