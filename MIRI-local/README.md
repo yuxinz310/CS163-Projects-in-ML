@@ -13,22 +13,24 @@ position offset `(17, 5)` pixels. **Run All launches training on an allocated
 GPU**, then displays the new run's residual images, both SNR histories, loss,
 fitted-peak recovery, and embedded video. It does not load an archived experiment.
 
-Install the main requirements below plus `tutorials/requirements-tutorial.txt`.
-Select the fitting environment as the notebook kernel. Each run uses a new output
-folder; allow about 25–30 minutes on one H200 plus first-time input preparation.
-The notebook includes a command for an optional no-injection control.
-
-For execution inside an existing GPU allocation, run:
+Install the main requirements below, then install the notebook tools in the
+same environment:
 
 ```bash
-python tutorials/execute_training_notebook.py
+python -m pip install jupyterlab ipykernel
+python -m jupyterlab tutorials/MIRI_injection_tutorial.ipynb
 ```
 
-This executes the training cells and saves their outputs back into the notebook.
-It does not request GPU resources itself. The optional `MIRI_TUTORIAL_PROJECT`
-environment variable selects another local source checkout; by default the
-notebook uses this `MIRI-local` directory. Prepared calibration and optical
-inputs may be reused, but optimization starts from a fresh model.
+Select the fitting environment as the notebook kernel and click **Run All**.
+The kernel must run on an allocated GPU. Each run uses a new output folder;
+allow about 25–30 minutes on one H200 plus first-time input preparation.
+The notebook includes a command for an optional no-injection control.
+No separate execution helper or tutorial requirements file is needed.
+
+The optional `MIRI_TUTORIAL_PROJECT` environment variable selects another local
+source checkout; by default the notebook uses this `MIRI-local` directory.
+Prepared calibration and optical inputs may be reused, but optimization starts
+from a fresh model.
 
 ## Install
 

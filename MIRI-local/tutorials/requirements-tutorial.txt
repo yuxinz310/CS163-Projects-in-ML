@@ -1,5 +1,0 @@
-# Install alongside ../requirements.txt for the full training tutorial.
-ipykernel
-jupyterlab
-nbclient
-nbformat
