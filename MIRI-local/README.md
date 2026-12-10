@@ -163,6 +163,12 @@ The default schedule fits the reference at iterations 0–5499 and the target at
 5500–15000; labels are inclusive (15001 total updates). Five-wavelength, 2× runs
 took about **23 minutes per filter on an H200**, excluding preparation and plots.
 
+## Sensitivity of the fitted OPD to initialization
+
+To see how the initial post-mask OPD affects the final fitted map, we compare five F1140C runs using the same observation and Stage 1 calibration. One run uses the calibrated OPD without added noise. The other four add noise to the initial OPD at either 5 or 20 nm RMS, using seeds 11 and 22 at each level.
+
+Follow the [F1140C OPD noise experiment guide](https://github.com/yuxinz310/CS163-Projects-in-ML/blob/zhengfei/f1140c_opd_noise/README.md) to run the comparison in Colab and plot the pixel-wise differences before and after fitting.
+
 ## Notes
 
 - Each run uses the first target exposure and first reference exposure, averaged into one image each.
