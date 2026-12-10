@@ -1,0 +1,5 @@
+processed_outputs/
+crds_cache/
+.venv*/
+__pycache__/
+*.part

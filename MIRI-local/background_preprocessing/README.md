@@ -1,54 +1,102 @@
 # Exposure-Matched Background Preprocessing
 
-This branch contains Fangyue's background-selection experiments for the
-HIP 65426 MIRI observations.
+Fangyue's optional preprocessing experiments for HIP65426 MIRI. This tool
+selects blank-sky backgrounds with exposure settings matching each source.
+It does not change the default training loader or overwrite supplied data.
 
-## Motivation
+## Background selection
 
-The original science associations included background exposures with
-different exposure settings. We investigated whether selecting backgrounds
-with matching exposure settings could reduce structured residuals.
-
-The original pipeline combines the listed backgrounds and subtracts the
-combined estimate once. This is not two sequential background subtractions.
-
-## Selected backgrounds
-
-| Filter | Target exposure | Background observation | NGROUPS | EFFINTTM |
+|Filter|Source (first exposure)|Selected background|NGROUPS|EFFINTTM|
 |---|---|---|---:|---:|
-| F1140C | Science: Obs. 004 | Obs. 028 | 101 | 24.442 s |
-| F1140C | Reference: Obs. 006 | Obs. 029 | 52 | 12.679 s |
-| F1550C | Science: Obs. 009 | Obs. 030 | 250 | 60.156 s |
-| F1550C | Reference: Obs. 007 | Obs. 031 | 100 | 24.195 s |
+|F1140C|Science004|028 (two exposures)|101|24.442s|
+|F1140C|Reference006|029 (two exposures)|52|12.679s|
+|F1550C|Science009|030 (two exposures)|250|60.156s|
+|F1550C|Reference007|031 (two exposures)|100|24.195s|
 
-These selections were based on the official FITS exposure metadata.
-They represent our experimental background selection, rather than a
-requirement specified by the archive associations.
+These are experimental selections based on official FITS metadata, not an
+official requirement. The original science associations included both background
+groups. Combining several backgrounds and subtracting their average once is not
+repeated subtraction. Our original F1550C comparison retained the existing
+processed reference007; this tool also offers fresh reprocessing of reference007.
 
-Each background observation contains two exposures, which are combined
-before subtraction.
+## Installation
 
-## Processing procedure
+From MIRI-local/background_preprocessing, use Python3.11 or3.12 and a separate
+CPU environment to avoid changing your training dependencies:
 
-1. Start from rateints products that have not undergone background subtraction.
-2. Check the filter, subarray, readout pattern, NGROUPS, and EFFINTTM.
-3. Combine the selected background exposures and subtract the estimate once.
-4. Complete Stage 2 calibration using JWST pipeline 3.0.0 and CRDS context
-   jwst_1584.pmap.
-5. Save the calibrated products and processing records in separate directories.
-6. Explicitly select the new products when preparing optimization inputs.
+```bash
+python -m venv .venv-background
+source .venv-background/bin/activate
+python -m pip install -r requirements.txt
+```
 
-Do not subtract an additional background from an already
-background-subtracted calints product or from the supplied COADDALL images.
+No GPU is required. Network access to MAST and CRDS is required for initial
+retrieval. Calibration downloads can take time and need disk space.
 
-For the F1140C experiment, both the selected science and reference exposures
-were reprocessed. For the F1550C experiment, science observation 009 was
-reprocessed using observation 030, while the existing processed reference
-observation 007 was retained.
+## Check and prepare
 
-## Evaluation
+```bash
+python prepare_matched_background.py --filter F1140C --audit-only
+python prepare_matched_background.py --filter F1140C --prepare
+python prepare_matched_background.py --filter F1550C --audit-only
+python prepare_matched_background.py --filter F1550C --prepare
+```
 
-We evaluated residual structure and planet-signal diagnostics after
-optimization. Cleaner residuals alone do not establish improved planet-flux
-recovery. Comparisons must also account for the SNR estimator, optimization
-settings, masks, and image-combination procedure.
+Use `--output-root /path/to/new/output` to choose another destination. The default
+is `processed_outputs/FILTER/`. The script fetches official rateints, checks
+filter, readout, subarray, NGROUPS, effective integration time, and calibration
+version. Already background-subtracted, flat-fielded, or photometrically calibrated
+inputs are rejected. Selected backgrounds are combined and subtracted ONCE by
+Image2Pipeline, followed by calibration with JWST3.0.0 and jwst_1584.pmap.
+If the archive versions differ, processing stops for review rather than silently
+mixing versions. This is Stage2 reprocessing, not a new Stage1 ramp fit.
+
+## Outputs and training integration
+
+Each filter directory contains:
+
+- `audit/matching_audit.json`: checked exposure headers and selected members.
+- `stage2_matched/ROLE/association.json`: exact processing association.
+- `matched_calints/`: calibrated, background-subtracted source cubes in MJy/sr.
+- `matched_inputs/target.npz` and `reference.npz`: full-subarray coadds.
+- `matched_inputs/preparation_manifest.json`: versions, source hashes, selection
+  records, and artifact hashes.
+
+Re-running prepare with an intact manifest verifies outputs without another
+subtraction. Source integration1 is excluded after calibration. Coadds use the
+arithmetic mean of finite pixels with positive ERR, excluding DO_NOT_USE and
+SATURATED DQ flags. No interpolation, stripe subtraction, or lowpass is applied.
+ERR is propagated assuming independent integrations; it does not include all
+correlated background uncertainty.
+
+Read a coadd in Python:
+
+```python
+from pathlib import Path
+import numpy as np
+path = Path('processed_outputs/F1550C/matched_inputs/target.npz')
+with np.load(path, allow_pickle=False) as z:
+    image = z['image'].copy()
+    noise = z['noise'].copy()
+    valid = z['valid_mask'].copy()
+# Both supplied HIP65426 configs use this80x80 crop:
+image, noise, valid = [a[72:152,80:160] for a in (image,noise,valid)]
+```
+
+The repository's default training loader reads supplied COADDALL arrays. Running
+this script does NOT automatically replace those inputs. To train on these
+outputs, adapt the loader explicitly to read the NPZ image/noise/valid_mask,
+intersect valid_mask with the existing crop mask, and use the matching calints
+SCI header for geometry. Keep original inputs and results separate. Never subtract
+these backgrounds again from the NPZ or matched calints.
+
+Different bad-pixel/coaddition procedures can also affect comparisons. Cleaner
+backgrounds alone do not establish better planet-flux recovery; use consistent
+SNR definitions, position checks, and injection/recovery tests.
+
+## Validation status
+
+The underlying F1140C preparation was run on official inputs with JWST3.0.0;
+this generalized wrapper was checked for syntax, selection mappings, header
+mismatch rejection, and coaddition against the prepared F1140C output. The
+F1550C generalized branch has not been run end-to-end as part of this release.
