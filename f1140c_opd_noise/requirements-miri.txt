@@ -1,0 +1,5 @@
+stpsf==2.3.0
+poppy==1.2.0
+stsynphot==1.6.0
+pyklip==2.8
+pysiaf==0.29.0
