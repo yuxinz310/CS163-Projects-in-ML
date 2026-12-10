@@ -22,3 +22,10 @@ and runtime expectations. Generated calibration caches and training outputs are
 kept outside version control.
 
 Presentation materials are in [`slides/`](slides/).
+
+### Exposure-Matched Background Preprocessing
+
+Fangyue's optional background-selection workflow for MIRI F1140C and
+F1550C is available in the
+[background preprocessing guide](https://github.com/yuxinz310/CS163-Projects-in-ML/tree/Fangyue-background-preprocessing/MIRI-local/background_preprocessing),
+including installation instructions, background selections, and usage notes.
